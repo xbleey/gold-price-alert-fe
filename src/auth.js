@@ -1,6 +1,8 @@
 const AUTH_SESSION_STORAGE_KEY = 'gold-alert-auth-session';
 const LEGACY_BASIC_AUTH_STORAGE_KEY = 'gold-alert-basic-auth-token';
 
+export const AUTH_EXPIRED_EVENT = 'gold-alert-auth-expired';
+
 const normalizeRole = (value) => String(value || 'USER').trim().toUpperCase() || 'USER';
 
 const normalizeAuthSession = (session) => {
@@ -61,6 +63,14 @@ export const clearAuthSession = () => {
   }
   localStorage.removeItem(AUTH_SESSION_STORAGE_KEY);
   localStorage.removeItem(LEGACY_BASIC_AUTH_STORAGE_KEY);
+};
+
+export const notifyAuthExpired = (reason = '') => {
+  if (typeof window === 'undefined') {
+    return;
+  }
+  clearAuthSession();
+  window.dispatchEvent(new CustomEvent(AUTH_EXPIRED_EVENT, { detail: { reason } }));
 };
 
 export const getAuthToken = () => getAuthSession()?.accessToken || '';

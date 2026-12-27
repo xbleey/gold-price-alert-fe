@@ -107,7 +107,7 @@ import DashboardPage from './views/DashboardPage.vue';
 import UserManagementPage from './views/UserManagementPage.vue';
 import { fetchCurrentUser, login as loginByPassword, logout as logoutByToken } from './api';
 import { isAuthErrorNotified } from './api/client';
-import { clearAuthSession, getAuthToken, setAuthSession } from './auth';
+import { AUTH_EXPIRED_EVENT, clearAuthSession, getAuthToken, setAuthSession } from './auth';
 
 const normalizeBasePath = (value) => {
   const withLeadingSlash = String(value || '/').startsWith('/') ? String(value || '/') : `/${String(value || '/')}`;
@@ -167,8 +167,8 @@ const routing = reactive({
 });
 
 const loginForm = reactive({
-  username: 'admin',
-  password: 'admin',
+  username: '',
+  password: '',
 });
 
 const authState = reactive({
@@ -201,6 +201,9 @@ const resetAuthState = () => {
 const resolveError = (error) => {
   if (!error) {
     return '未知错误';
+  }
+  if (Number(error.response?.status) === 429) {
+    return '登录失败次数过多，请稍后再试';
   }
   if (error.response?.data?.message) {
     return error.response.data.message;
@@ -406,6 +409,18 @@ const handlePopstate = () => {
   syncRoutePathFromLocation();
 };
 
+const handleAuthExpired = () => {
+  if (isProtectedRoute(currentRoutePath.value)) {
+    redirectPath.value = currentRoutePath.value;
+  }
+  clearAuthSession();
+  resetAuthState();
+  loginForm.password = '';
+  if (currentRoutePath.value !== '/login') {
+    navigateTo('/login', { replace: true });
+  }
+};
+
 watch(currentRoutePath, (path) => {
   void triggerRouteGuard(path);
 });
@@ -416,6 +431,7 @@ onMounted(() => {
   }
   syncRoutePathFromLocation();
   window.addEventListener('popstate', handlePopstate);
+  window.addEventListener(AUTH_EXPIRED_EVENT, handleAuthExpired);
   void triggerRouteGuard(currentRoutePath.value);
 });
 
@@ -424,5 +440,6 @@ onBeforeUnmount(() => {
     return;
   }
   window.removeEventListener('popstate', handlePopstate);
+  window.removeEventListener(AUTH_EXPIRED_EVENT, handleAuthExpired);
 });
 </script>

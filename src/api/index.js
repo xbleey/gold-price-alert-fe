@@ -1,5 +1,5 @@
 import { apiClient } from './client';
-import { getAuthSession, getAuthToken } from '../auth';
+import { getAuthSession, getAuthToken, notifyAuthExpired } from '../auth';
 
 const toBearerAuthorization = (value) => {
   const raw = String(value || '').trim();
@@ -79,7 +79,7 @@ export const fetchCurrentUser = async (authorization, options = {}) => {
   };
 };
 
-export const fetchPrice = () => apiClient.get('/price');
+export const fetchPrice = () => apiClient.post('/price/fetch');
 
 export const fetchHistory = (length) =>
   apiClient.get('/history', {
@@ -99,11 +99,12 @@ export const setThreshold = (value) =>
 
 export const clearThreshold = () => apiClient.delete('/threshold');
 
-export const fetchAlertList = ({ pageNum, pageSize, alertLevels }) => {
+export const fetchAlertList = ({ pageNum, pageSize, alertLevels, directions }) => {
   const params = new URLSearchParams();
   params.append('pageNum', String(pageNum));
   params.append('pageSize', String(pageSize));
   (alertLevels || []).forEach((level) => params.append('alertLevel', level));
+  (directions || []).forEach((direction) => params.append('direction', direction));
 
   return apiClient.get('/alert/list', {
     params,
@@ -140,6 +141,14 @@ export const fetchAiChatSessions = ({ pageNum = 1, pageSize = 50 } = {}) =>
       pageSize,
     },
   });
+
+export const renameAiChatSession = (sessionId, title) =>
+  apiClient.put(`/ai/chat/sessions/${encodeURIComponent(sessionId)}`, {
+    title: String(title || '').trim(),
+  });
+
+export const deleteAiChatSession = (sessionId) =>
+  apiClient.delete(`/ai/chat/sessions/${encodeURIComponent(sessionId)}`);
 
 export const fetchAiChatMessages = (sessionId, { pageNum = 1, pageSize = 100 } = {}) =>
   apiClient.get(`/ai/chat/sessions/${encodeURIComponent(sessionId)}/messages`, {
@@ -212,6 +221,7 @@ const emitSseEvent = (rawEvent, onEvent) => {
 export const streamAiChat = async ({ sessionId, message, signal, onEvent } = {}) => {
   const authorization = resolveAuthorization();
   if (!authorization) {
+    notifyAuthExpired('missing authorization token');
     throw createStreamError(401, { status: 'unauthorized', message: 'missing authorization token' });
   }
 
@@ -232,6 +242,9 @@ export const streamAiChat = async ({ sessionId, message, signal, onEvent } = {})
 
   if (!response.ok) {
     const payload = parseJsonSafely(await response.text());
+    if (response.status === 401) {
+      notifyAuthExpired(payload?.message || '');
+    }
     throw createStreamError(response.status, payload);
   }
   if (!response.body) {

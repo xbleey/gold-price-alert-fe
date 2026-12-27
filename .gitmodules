@@ -1,4 +1,0 @@
-[submodule "backend"]
-	path = backend
-	url = https://github.com/xbleey/gold-price-alert.git
-	branch = master

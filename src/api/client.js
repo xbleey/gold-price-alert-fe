@@ -1,6 +1,6 @@
 import axios from 'axios';
 import { ElMessage } from 'element-plus';
-import { getAuthToken } from '../auth';
+import { getAuthToken, notifyAuthExpired } from '../auth';
 
 const apiBase = import.meta.env.VITE_API_BASE || '/gold-price-alert/api';
 
@@ -66,8 +66,12 @@ apiClient.interceptors.response.use(
     const suppressAuthPopup = Boolean(error?.config?.suppressAuthPopup);
     if (isAuthErrorStatus(status) && !suppressAuthPopup && !isAuthErrorNotified(error)) {
       const detail = resolveResponseError(error);
-      const baseMessage = status === 401 ? '接口未授权(401)' : '接口无权限访问(403)';
-      ElMessage.error(detail ? `${baseMessage}：${detail}` : baseMessage);
+      if (status === 401) {
+        ElMessage.error(detail ? `登录态已失效，请重新登录：${detail}` : '登录态已失效，请重新登录');
+        notifyAuthExpired(detail);
+      } else {
+        ElMessage.error(detail ? `接口无权限访问(403)：${detail}` : '接口无权限访问(403)');
+      }
       error.__authErrorNotified = true;
     }
     return Promise.reject(error);

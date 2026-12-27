@@ -2,12 +2,18 @@
   <div class="app-shell">
     <header class="app-header">
       <h1>金价告警控制台</h1>
-      <p>首页展示 K 线趋势，支持最近 6 小时到 15 分钟的快速切换。</p>
+      <p>首页展示分时与 K 线趋势，叠加当前阈值标线与历史告警打点，支持最近 6 小时到 15 分钟快速切换。</p>
     </header>
     <main class="app-content">
       <el-card class="section-card kline-card">
         <div class="section-head">
-          <p class="section-title">金价 K 线趋势</p>
+          <div class="kline-head-title">
+            <p class="section-title">金价趋势图</p>
+            <el-radio-group v-model="klineState.chartType" size="small" class="kline-type-group">
+              <el-radio-button label="area">分时</el-radio-button>
+              <el-radio-button label="candlestick">K线</el-radio-button>
+            </el-radio-group>
+          </div>
           <div class="inline-actions kline-actions">
             <el-radio-group
               v-model="klineState.range"
@@ -24,7 +30,7 @@
               :loading="klineState.loading"
               @click="handleFetchKline"
             >
-              刷新 K 线
+              刷新图表
             </el-button>
           </div>
         </div>
@@ -33,10 +39,20 @@
           <span>币种：{{ klineState.latestSymbol }}</span>
           <span>最新时间：{{ klineState.latestTime }}</span>
           <span>样本数：{{ klineState.windowData.length }}</span>
+          <span v-if="activeThresholdNumber != null" class="kline-summary-threshold">
+            监控阈值：{{ formatThreshold(activeThresholdNumber) }}
+          </span>
         </div>
-        <div ref="chartWrapperRef" class="chart-wrapper">
-          <div v-if="klineState.candles.length" ref="klineChartRef" class="kline-chart" />
-          <el-empty v-else description="当前时间窗口暂无可用历史数据" />
+        <div class="chart-wrapper">
+          <GoldPriceChart
+            :chart-type="klineState.chartType"
+            :points="klineState.windowData"
+            :candles="klineState.candles"
+            :bucket-minutes="activeBucketMinutes"
+            :threshold="activeThresholdNumber"
+            :alerts="klineState.alerts"
+            :is-phone-viewport="isPhoneViewport"
+          />
         </div>
       </el-card>
 
@@ -64,18 +80,44 @@
                       description="暂无历史对话"
                       :image-size="72"
                     />
-                    <button
+                    <div
                       v-for="session in aiChatState.sessions"
                       :key="session.sessionId"
-                      type="button"
+                      role="button"
+                      tabindex="0"
                       class="ai-chat-session-item"
-                      :class="{ 'is-active': session.sessionId === aiChatState.activeSessionId }"
-                      :disabled="aiChatState.sending"
+                      :class="{
+                        'is-active': session.sessionId === aiChatState.activeSessionId,
+                        'is-disabled': aiChatState.sending,
+                      }"
                       @click="handleSelectAiChatSession(session.sessionId)"
+                      @keydown.enter.prevent="handleSelectAiChatSession(session.sessionId)"
                     >
-                      <span class="ai-chat-session-title">{{ session.title || '未命名对话' }}</span>
+                      <div class="ai-chat-session-head">
+                        <span class="ai-chat-session-title">{{ session.title || '未命名对话' }}</span>
+                        <div class="ai-chat-session-ops" @click.stop>
+                          <el-button
+                            type="primary"
+                            link
+                            size="small"
+                            :disabled="aiChatState.sending"
+                            @click="handleRenameAiChatSession(session)"
+                          >
+                            重命名
+                          </el-button>
+                          <el-button
+                            type="danger"
+                            link
+                            size="small"
+                            :disabled="aiChatState.sending"
+                            @click="handleDeleteAiChatSession(session)"
+                          >
+                            删除
+                          </el-button>
+                        </div>
+                      </div>
                       <span class="ai-chat-session-time">{{ formatDateTimeValue(session.updatedAt) }}</span>
-                    </button>
+                    </div>
                   </div>
                 </aside>
 
@@ -116,7 +158,7 @@
                     <el-input
                       v-model="aiChatState.input"
                       type="textarea"
-                      maxlength="2000"
+                      maxlength="4000"
                       show-word-limit
                       :autosize="{ minRows: 2, maxRows: 5 }"
                       :disabled="aiChatState.sending"
@@ -191,9 +233,9 @@
             <div class="inline-actions">
               <el-input
                 v-model="thresholdState.value"
-                placeholder="请输入阈值，例如 35.129（保存时截断为两位小数）"
+                placeholder="请输入大于 0 的阈值，例如 3500.50（保存时截断为两位小数）"
                 inputmode="decimal"
-                style="max-width: 280px"
+                style="max-width: 320px"
               />
               <el-button type="primary" :loading="thresholdState.saving" @click="handleSetThreshold">
                 保存阈值
@@ -210,7 +252,7 @@
             <p class="section-title">告警查询</p>
             <div class="inline-actions alert-filter-actions">
               <el-button
-                v-for="level in alertLevels"
+                v-for="level in filterAlertLevels"
                 :key="level"
                 size="small"
                 :type="isAlertLevelSelected(level) ? 'primary' : 'default'"
@@ -220,10 +262,26 @@
               >
                 {{ level }}
               </el-button>
+              <el-radio-group
+                v-model="alertState.query.direction"
+                size="small"
+                class="alert-direction-group"
+                :disabled="alertState.loading"
+                @change="handleAlertDirectionChange"
+              >
+                <el-radio-button label="">全部方向</el-radio-button>
+                <el-radio-button label="UP">上涨</el-radio-button>
+                <el-radio-button label="DOWN">下跌</el-radio-button>
+              </el-radio-group>
             </div>
             <el-divider />
             <el-table stripe :data="alertState.records" style="width: 100%">
-              <el-table-column prop="alertLevel" label="等级" width="140" />
+              <el-table-column prop="alertLevel" label="等级" width="110" />
+              <el-table-column prop="windowMinutes" label="窗口(分钟)" width="110">
+                <template #default="{ row }">
+                  {{ row.windowMinutes != null && row.windowMinutes > 0 ? `${row.windowMinutes}m` : '-' }}
+                </template>
+              </el-table-column>
               <el-table-column prop="alertTimeBeijing" label="告警时间(北京)" min-width="200">
                 <template #default="{ row }">
                   {{ formatDateTimeValue(row.alertTimeBeijing) }}
@@ -432,7 +490,7 @@
           <el-form-item label="阈值百分比" prop="thresholdPercent">
             <el-input
               v-model="alertLevelState.form.thresholdPercent"
-              placeholder="请输入 0.00~10.00，必须两位小数，例如 0.20"
+              placeholder="请输入 0.01~10.00，最多两位小数，例如 0.20"
               inputmode="decimal"
               clearable
             />
@@ -440,7 +498,7 @@
           <el-form-item label="统计窗口(分钟)" prop="windowMinutes">
             <el-input-number
               v-model="alertLevelState.form.windowMinutes"
-              :min="0"
+              :min="1"
               :step="1"
               controls-position="right"
             />
@@ -468,19 +526,17 @@
 </template>
 
 <script setup>
-import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue';
-import * as echarts from 'echarts/core';
-import { CandlestickChart, LineChart } from 'echarts/charts';
-import { DataZoomComponent, GridComponent, MarkLineComponent, TooltipComponent } from 'echarts/components';
-import { CanvasRenderer } from 'echarts/renderers';
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref } from 'vue';
 import { ElMessage, ElMessageBox } from 'element-plus';
 import MarkdownIt from 'markdown-it';
+import GoldPriceChart from '../components/GoldPriceChart.vue';
 import { isAuthErrorNotified } from '../api/client';
 import { formatDateTimeValue } from '../utils/dateTime';
 import {
   createAlertLevel,
   clearThreshold,
   createMailRecipient,
+  deleteAiChatSession,
   deleteAlertLevel,
   deleteMailRecipient,
   fetchAiChatMessages,
@@ -493,22 +549,13 @@ import {
   getAlertLevel,
   getMailRecipient,
   getThreshold,
+  renameAiChatSession,
   sendTestEmail,
   setThreshold,
   streamAiChat,
   updateAlertLevel,
   updateMailRecipient,
 } from '../api';
-
-echarts.use([
-  CandlestickChart,
-  LineChart,
-  DataZoomComponent,
-  GridComponent,
-  MarkLineComponent,
-  TooltipComponent,
-  CanvasRenderer,
-]);
 
 const markdownRenderer = new MarkdownIt({
   html: false,
@@ -545,28 +592,37 @@ const MOBILE_TAB_HORIZONTAL_RATIO = 1.2;
 const alertLevels = ['INFO_LEVEL', 'MINOR_LEVEL', 'MODERATE_LEVEL', 'MAJOR_LEVEL', 'CRITICAL_LEVEL'];
 const defaultAlertLevels = ['MAJOR_LEVEL', 'CRITICAL_LEVEL'];
 const NON_NEGATIVE_NUMBER_PATTERN = /^(?:\d+\.?\d*|\.\d+)$/;
-const ALERT_LEVEL_NAME_PATTERN = /^P[1-9]\d*$/i;
-const ALERT_LEVEL_THRESHOLD_PATTERN = /^(?:10\.00|[0-9]\.\d{2})$/;
+const ALERT_LEVEL_NAME_PATTERN = /^P([1-9][0-9]{0,3})$/i;
+const ALERT_LEVEL_THRESHOLD_PATTERN = /^(?:10(?:\.0{1,2})?|[0-9](?:\.\d{1,2})?)$/;
 const AI_CHAT_TYPE_INTERVAL_MS = 24;
 
 const klineRanges = [
-  { label: '最近6小时', value: '6h', minutes: 360, bucketMinutes: 15, length: 2000 },
-  { label: '最近2小时', value: '2h', minutes: 120, bucketMinutes: 5, length: 1000 },
-  { label: '最近1小时', value: '1h', minutes: 60, bucketMinutes: 2, length: 700 },
-  { label: '最近30分钟', value: '30m', minutes: 30, bucketMinutes: 1, length: 400 },
-  { label: '最近15分钟', value: '15m', minutes: 15, bucketMinutes: 1, length: 250 },
+  { label: '最近6小时', value: '6h', minutes: 360, bucketMinutes: 15, length: 1000, defaultChartType: 'candlestick' },
+  { label: '最近2小时', value: '2h', minutes: 120, bucketMinutes: 5, length: 1000, defaultChartType: 'candlestick' },
+  { label: '最近1小时', value: '1h', minutes: 60, bucketMinutes: 2, length: 700, defaultChartType: 'candlestick' },
+  { label: '最近30分钟', value: '30m', minutes: 30, bucketMinutes: 1, length: 400, defaultChartType: 'area' },
+  { label: '最近15分钟', value: '15m', minutes: 15, bucketMinutes: 1, length: 250, defaultChartType: 'area' },
 ];
 const klineRangeMap = Object.fromEntries(klineRanges.map((item) => [item.value, item]));
 
 const klineState = reactive({
   loading: false,
   range: '2h',
+  chartType: 'candlestick',
   rawData: [],
   windowData: [],
   candles: [],
+  alerts: [],
   latestPrice: '-',
   latestSymbol: '-',
   latestTime: '-',
+});
+
+const activeBucketMinutes = computed(() => (klineRangeMap[klineState.range] || klineRanges[1]).bucketMinutes);
+
+const activeThresholdNumber = computed(() => {
+  const num = Number(thresholdState.info?.threshold);
+  return Number.isFinite(num) && num > 0 ? num : null;
 });
 
 const priceState = reactive({
@@ -604,6 +660,7 @@ const alertState = reactive({
     pageNum: 1,
     pageSize: 20,
     alertLevels: [...defaultAlertLevels],
+    direction: '',
   },
   records: [],
   total: 0,
@@ -641,9 +698,16 @@ const alertLevelState = reactive({
   form: {
     levelName: '',
     thresholdPercent: '',
-    windowMinutes: 0,
+    windowMinutes: 1,
     cooldownMinutes: 0,
   },
+});
+
+const filterAlertLevels = computed(() => {
+  const customLevels = (alertLevelState.records || [])
+    .filter((item) => !item.protectedLevel && item.levelName)
+    .map((item) => String(item.levelName).trim().toUpperCase());
+  return [...alertLevels, ...customLevels.filter((level) => !alertLevels.includes(level))];
 });
 
 const recipientRules = {
@@ -671,6 +735,18 @@ const recipientRules = {
   ],
 };
 
+const validatePositiveInteger = (_, value, callback) => {
+  if (value === '' || value === null || value === undefined) {
+    callback(new Error('请输入大于 0 的整数'));
+    return;
+  }
+  if (!Number.isInteger(value) || value <= 0) {
+    callback(new Error('统计窗口必须为大于 0 的整数'));
+    return;
+  }
+  callback();
+};
+
 const validateNonNegativeInteger = (_, value, callback) => {
   if (value === '' || value === null || value === undefined) {
     callback(new Error('请输入非负整数'));
@@ -693,8 +769,14 @@ const alertLevelRules = {
           callback(new Error('请输入等级编码'));
           return;
         }
-        if (!ALERT_LEVEL_NAME_PATTERN.test(normalized)) {
-          callback(new Error('等级编码格式错误，应为 P<number>，例如 P6'));
+        const match = normalized.match(ALERT_LEVEL_NAME_PATTERN);
+        if (!match) {
+          callback(new Error('等级编码格式错误，应为 P1~P9999，例如 P6'));
+          return;
+        }
+        const rank = Number.parseInt(match[1], 10);
+        if (alertLevelState.mode === 'create' && rank <= 5) {
+          callback(new Error('P1~P5 为内置等级，新增等级仅支持 P6~P9999'));
           return;
         }
         callback();
@@ -711,8 +793,8 @@ const alertLevelRules = {
           callback(new Error('请输入阈值百分比'));
           return;
         }
-        if (!ALERT_LEVEL_THRESHOLD_PATTERN.test(normalized)) {
-          callback(new Error('请输入 0.00~10.00 且必须两位小数的值'));
+        if (!ALERT_LEVEL_THRESHOLD_PATTERN.test(normalized) || Number(normalized) <= 0 || Number(normalized) > 10) {
+          callback(new Error('请输入 0.01~10.00 且最多两位小数的正数'));
           return;
         }
         callback();
@@ -720,13 +802,11 @@ const alertLevelRules = {
       trigger: 'blur',
     },
   ],
-  windowMinutes: [{ validator: validateNonNegativeInteger, trigger: 'change' }],
+  windowMinutes: [{ validator: validatePositiveInteger, trigger: 'change' }],
   cooldownMinutes: [{ validator: validateNonNegativeInteger, trigger: 'change' }],
 };
 
 const isPhoneViewport = ref(false);
-const chartWrapperRef = ref();
-const klineChartRef = ref();
 const tabTouchState = reactive({
   tracking: false,
   blocked: false,
@@ -940,15 +1020,41 @@ const handleFetchPrice = async ({ silent = false } = {}) => {
   }
 };
 
+const handleFetchChartAlerts = async () => {
+  try {
+    const { data } = await fetchAlertList({
+      pageNum: 1,
+      pageSize: 50,
+      alertLevels: [],
+      directions: [],
+    });
+    klineState.alerts = Array.isArray(data?.records) ? data.records : [];
+  } catch {
+    // 告警打点为辅助展示，静默降级不影响主行情图渲染
+  }
+};
+
 const handleFetchKline = async ({ silent = false } = {}) => {
   klineState.loading = true;
   try {
     const config = getRangeConfig();
-    const { data } = await fetchHistory(config.length);
+    const [{ data }] = await Promise.all([
+      fetchHistory(config.length),
+      handleFetchChartAlerts(),
+    ]);
     klineState.rawData = normalizeHistory(data);
     applyKlineWindow();
+    if (!priceState.result && Array.isArray(data) && data.length > 0) {
+      const latestSnapshot = data[0];
+      priceState.result = {
+        status: 'cached',
+        fetchedAt: latestSnapshot.fetchedAt,
+        price: latestSnapshot.price,
+        symbol: latestSnapshot.symbol,
+      };
+    }
     if (!silent) {
-      ElMessage.success('K 线数据已更新');
+      ElMessage.success('行情图表数据已更新');
     }
   } catch (error) {
     showErrorMessage('加载失败', error);
@@ -958,6 +1064,8 @@ const handleFetchKline = async ({ silent = false } = {}) => {
 };
 
 const handleRangeChange = () => {
+  const config = getRangeConfig();
+  klineState.chartType = config.defaultChartType || 'candlestick';
   applyKlineWindow();
   void handleFetchKline({ silent: true });
 };
@@ -1186,6 +1294,85 @@ const handleSelectAiChatSession = async (sessionId) => {
   await handleFetchAiChatMessages(normalizedSessionId);
 };
 
+const handleRenameAiChatSession = async (session) => {
+  if (aiChatState.sending || !session?.sessionId) {
+    return;
+  }
+  let inputTitle;
+  try {
+    const { value } = await ElMessageBox.prompt('请输入新的对话标题（最多 120 字）', '重命名对话', {
+      confirmButtonText: '保存',
+      cancelButtonText: '取消',
+      inputValue: session.title || '',
+      inputValidator: (val) => {
+        const trimmed = String(val || '').trim();
+        if (!trimmed) {
+          return '标题不能为空';
+        }
+        if (trimmed.length > 120) {
+          return '标题长度不能超过 120';
+        }
+        return true;
+      },
+    });
+    inputTitle = String(value || '').trim();
+  } catch {
+    return;
+  }
+
+  try {
+    await renameAiChatSession(session.sessionId, inputTitle);
+    ElMessage.success('对话标题已更新');
+    await handleFetchAiChatSessions({ silent: true });
+  } catch (error) {
+    showErrorMessage('重命名失败', error);
+  }
+};
+
+const handleDeleteAiChatSession = async (session) => {
+  if (aiChatState.sending || !session?.sessionId) {
+    return;
+  }
+  try {
+    await ElMessageBox.confirm(
+      `确认删除对话「${session.title || '未命名对话'}」吗？删除后消息将一并清空。`,
+      '删除对话',
+      {
+        type: 'warning',
+        confirmButtonText: '删除',
+        cancelButtonText: '取消',
+      },
+    );
+  } catch {
+    return;
+  }
+
+  try {
+    await deleteAiChatSession(session.sessionId);
+    if (aiChatState.activeSessionId === session.sessionId) {
+      aiChatState.activeSessionId = '';
+      aiChatState.messages = [];
+    }
+    ElMessage.success('对话已删除');
+    await handleFetchAiChatSessions({ silent: true, selectFirst: true });
+  } catch (error) {
+    showErrorMessage('删除失败', error);
+  }
+};
+
+const removeLocalAiChatSession = (sessionId) => {
+  if (!sessionId) {
+    return;
+  }
+  const index = aiChatState.sessions.findIndex((item) => item.sessionId === sessionId);
+  if (index >= 0) {
+    aiChatState.sessions.splice(index, 1);
+  }
+  if (aiChatState.activeSessionId === sessionId) {
+    aiChatState.activeSessionId = '';
+  }
+};
+
 const formatAiChatRole = (role) => {
   const normalized = String(role || '').trim().toLowerCase();
   if (normalized === 'user') {
@@ -1196,11 +1383,12 @@ const formatAiChatRole = (role) => {
 
 const renderAiChatMarkdown = (content) => markdownRenderer.render(String(content || ''));
 
-const handleAiChatStreamEvent = (event, assistantMessage, userText) => {
+const handleAiChatStreamEvent = (event, assistantMessage, userText, onSessionCreated) => {
   const data = event?.data && typeof event.data === 'object' ? event.data : {};
   if (event?.event === 'session') {
     const sessionId = String(data.sessionId || '').trim();
     if (sessionId) {
+      onSessionCreated?.(sessionId);
       aiChatState.activeSessionId = sessionId;
       upsertAiChatSession({
         sessionId,
@@ -1231,6 +1419,8 @@ const handleSendAiChat = async () => {
   }
 
   const requestSessionId = aiChatState.activeSessionId;
+  const wasNewSession = !requestSessionId;
+  let createdSessionId = '';
   const userMessage = createLocalAiChatMessage('user', userText);
   const assistantMessage = createLocalAiChatMessage('assistant', '', { streaming: true });
   aiChatState.input = '';
@@ -1244,7 +1434,14 @@ const handleSendAiChat = async () => {
       sessionId: requestSessionId,
       message: userText,
       signal: aiChatAbortController.signal,
-      onEvent: (event) => handleAiChatStreamEvent(event, assistantMessage, userText),
+      onEvent: (event) => handleAiChatStreamEvent(
+        event,
+        assistantMessage,
+        userText,
+        (sessionId) => {
+          createdSessionId = sessionId;
+        },
+      ),
     });
     await waitForAiChatTypewriter(assistantMessage);
     if (assistantMessage.finalContent && assistantMessage.content !== assistantMessage.finalContent) {
@@ -1255,6 +1452,10 @@ const handleSendAiChat = async () => {
     }
     await handleFetchAiChatSessions({ silent: true });
   } catch (error) {
+    // 首轮新对话失败或中断时，后端不会落库空会话，前端同步回滚临时会话避免后续 404
+    if (wasNewSession && createdSessionId) {
+      removeLocalAiChatSession(createdSessionId);
+    }
     if (error?.name === 'AbortError') {
       clearAiChatTypewriter(assistantMessage);
       assistantMessage.content = assistantMessage.content || '（已停止）';
@@ -1318,12 +1519,12 @@ const handleSetThreshold = async () => {
     ElMessage.warning('请先输入阈值');
     return;
   }
-  if (!NON_NEGATIVE_NUMBER_PATTERN.test(thresholdValue) || Number(thresholdValue) < 0) {
-    ElMessage.warning('请输入非负数字，例如 35、35.1 或 35.12');
+  const normalizedThreshold = normalizeThresholdForSubmit(thresholdValue);
+  if (!normalizedThreshold || Number(normalizedThreshold) <= 0) {
+    ElMessage.warning('请输入大于 0 的数字，例如 3500、3500.5 或 3500.12');
     return;
   }
 
-  const normalizedThreshold = normalizeThresholdForSubmit(thresholdValue);
   thresholdState.saving = true;
   try {
     const { data } = await setThreshold(normalizedThreshold);
@@ -1360,7 +1561,12 @@ const handleFetchAlerts = async ({ silent = false } = {}) => {
       alertState.total = 0;
       return;
     }
-    const { data } = await fetchAlertList(alertState.query);
+    const { data } = await fetchAlertList({
+      pageNum: alertState.query.pageNum,
+      pageSize: alertState.query.pageSize,
+      alertLevels: selectedLevels,
+      directions: alertState.query.direction ? [alertState.query.direction] : [],
+    });
     alertState.records = data.records || [];
     alertState.total = Number(data.total || 0);
   } catch (error) {
@@ -1380,7 +1586,12 @@ const toggleAlertLevel = (level) => {
     ? selected.filter((item) => item !== level)
     : [...selected, level];
 
-  alertState.query.alertLevels = alertLevels.filter((item) => nextSelected.includes(item));
+  alertState.query.alertLevels = filterAlertLevels.value.filter((item) => nextSelected.includes(item));
+  alertState.query.pageNum = 1;
+  handleFetchAlerts();
+};
+
+const handleAlertDirectionChange = () => {
   alertState.query.pageNum = 1;
   handleFetchAlerts();
 };
@@ -1411,7 +1622,7 @@ const normalizeAlertThresholdForSubmit = (value) => Number(String(value || '').t
 const resetAlertLevelForm = () => {
   alertLevelState.form.levelName = '';
   alertLevelState.form.thresholdPercent = '';
-  alertLevelState.form.windowMinutes = 0;
+  alertLevelState.form.windowMinutes = 1;
   alertLevelState.form.cooldownMinutes = 0;
   alertLevelFormRef.value?.clearValidate();
 };
@@ -1531,7 +1742,19 @@ const handleSendEmail = async () => {
   emailState.loading = true;
   try {
     const { data } = await sendTestEmail();
-    emailState.message = data;
+    if (typeof data === 'string') {
+      emailState.message = data;
+    } else {
+      const baseText = data?.message || '测试邮件已触发';
+      const detailParts = [];
+      if (data?.level) {
+        detailParts.push(`等级 ${data.level}`);
+      }
+      if (data?.baselinePrice != null && data?.latestPrice != null) {
+        detailParts.push(`价格 ${formatPrice(data.baselinePrice)} -> ${formatPrice(data.latestPrice)}`);
+      }
+      emailState.message = detailParts.length ? `${baseText}（${detailParts.join('，')}）` : baseText;
+    }
     ElMessage.success('测试邮件已触发');
   } catch (error) {
     showErrorMessage('发送失败', error);
@@ -1670,27 +1893,6 @@ const showErrorMessage = (title, error) => {
   ElMessage.error(`${title}：${resolveError(error)}`);
 };
 
-const formatKlineXAxisTime = (value) => {
-  const normalized = String(value ?? '').trim();
-  let timestamp = typeof value === 'number' ? value : Number.NaN;
-  if (!Number.isFinite(timestamp) && /^\d+$/.test(normalized)) {
-    timestamp = Number(normalized);
-    if (Math.abs(timestamp) < 1e12) {
-      timestamp *= 1000;
-    }
-  }
-  if (!Number.isFinite(timestamp)) {
-    timestamp = Date.parse(normalized);
-  }
-  if (!Number.isFinite(timestamp)) {
-    return '-';
-  }
-  const date = new Date(timestamp);
-  const hh = String(date.getHours()).padStart(2, '0');
-  const mm = String(date.getMinutes()).padStart(2, '0');
-  return `${hh}:${mm}`;
-};
-
 const formatPrice = (value) => {
   const price = Number(value);
   if (!Number.isFinite(price)) {
@@ -1701,214 +1903,6 @@ const formatPrice = (value) => {
 
 const formatThreshold = (value) => formatPrice(value);
 
-let klineChart = null;
-let klineResizeObserver = null;
-
-const disposeKlineChart = () => {
-  if (!klineChart) {
-    return;
-  }
-  klineChart.dispose();
-  klineChart = null;
-};
-
-const resizeKlineChart = () => {
-  if (!klineChart) {
-    return;
-  }
-  klineChart.resize();
-};
-
-const ensureKlineChart = () => {
-  const target = klineChartRef.value;
-  if (!target) {
-    return null;
-  }
-  if (klineChart && klineChart.getDom() !== target) {
-    disposeKlineChart();
-  }
-  if (!klineChart) {
-    klineChart = echarts.init(target);
-  }
-  return klineChart;
-};
-
-const getKlineChartOption = () => {
-  const candles = klineState.candles;
-  const latest = candles[candles.length - 1];
-  const categoryData = candles.map((item) => item.time);
-  const candlestickData = candles.map((item) => [item.open, item.close, item.low, item.high]);
-  const closeLineData = candles.map((item) => item.close);
-  const axisLabelInterval =
-    candles.length <= 8 ? 0 : Math.max(0, Math.ceil(candles.length / (isPhoneViewport.value ? 4 : 7)) - 1);
-  const zoomStart = candles.length > 24 ? Math.max(0, Math.round(((candles.length - 24) / candles.length) * 100)) : 0;
-
-  return {
-    animationDuration: 380,
-    animationDurationUpdate: 220,
-    grid: isPhoneViewport.value
-      ? { left: 54, right: 16, top: 28, bottom: 70 }
-      : { left: 66, right: 24, top: 28, bottom: 74 },
-    tooltip: {
-      trigger: 'axis',
-      axisPointer: {
-        type: 'cross',
-        label: {
-          backgroundColor: '#243249',
-        },
-      },
-      backgroundColor: 'rgba(9, 15, 28, 0.94)',
-      borderColor: '#334155',
-      textStyle: {
-        color: '#e2e8f0',
-      },
-      formatter: (params) => {
-        const seriesParams = Array.isArray(params) ? params : [params];
-        const candleParam = seriesParams.find((item) => item.seriesType === 'candlestick') || seriesParams[0];
-        if (!candleParam || !Array.isArray(candleParam.data)) {
-          return '';
-        }
-        const [open, close, low, high] = candleParam.data;
-        const change = open === 0 ? 0 : ((close - open) / open) * 100;
-        return [
-          `<div>${formatDateTimeValue(candleParam.axisValue)}</div>`,
-          `<div>开盘：${formatPrice(open)}</div>`,
-          `<div>收盘：${formatPrice(close)}</div>`,
-          `<div>最高：${formatPrice(high)}</div>`,
-          `<div>最低：${formatPrice(low)}</div>`,
-          `<div>涨跌：${change >= 0 ? '+' : ''}${change.toFixed(2)}%</div>`,
-        ].join('');
-      },
-    },
-    xAxis: {
-      type: 'category',
-      data: categoryData,
-      boundaryGap: true,
-      axisLine: {
-        lineStyle: {
-          color: '#475569',
-        },
-      },
-      axisTick: {
-        show: false,
-      },
-      axisLabel: {
-        color: '#94a3b8',
-        interval: axisLabelInterval,
-        formatter: (value) => formatKlineXAxisTime(value),
-      },
-      splitLine: {
-        show: false,
-      },
-    },
-    yAxis: {
-      scale: true,
-      splitNumber: 5,
-      axisLine: {
-        show: false,
-      },
-      axisTick: {
-        show: false,
-      },
-      axisLabel: {
-        color: '#94a3b8',
-        formatter: (value) => formatPrice(value),
-      },
-      splitLine: {
-        lineStyle: {
-          color: 'rgba(71, 85, 105, 0.35)',
-        },
-      },
-    },
-    dataZoom: [
-      {
-        type: 'inside',
-        zoomLock: candles.length <= 12,
-        moveOnMouseMove: true,
-      },
-      {
-        type: 'slider',
-        height: 22,
-        bottom: 16,
-        borderColor: 'rgba(71, 85, 105, 0.5)',
-        backgroundColor: 'rgba(15, 23, 42, 0.9)',
-        fillerColor: 'rgba(212, 175, 55, 0.18)',
-        handleStyle: {
-          color: '#d4af37',
-          borderColor: '#f8d568',
-        },
-        textStyle: {
-          color: '#94a3b8',
-        },
-        labelFormatter: (value) => formatKlineXAxisTime(value),
-        start: zoomStart,
-        end: 100,
-      },
-    ],
-    series: [
-      {
-        name: 'K线',
-        type: 'candlestick',
-        data: candlestickData,
-        barMaxWidth: isPhoneViewport.value ? 14 : 18,
-        itemStyle: {
-          color: '#22c55e',
-          color0: '#ef4444',
-          borderColor: '#22c55e',
-          borderColor0: '#ef4444',
-        },
-        markLine: latest
-          ? {
-              symbol: ['none', 'none'],
-              lineStyle: {
-                color: '#f8d568',
-                type: 'dashed',
-                width: 1,
-                opacity: 0.8,
-              },
-              label: {
-                color: '#f8fafc',
-                backgroundColor: 'rgba(30, 41, 59, 0.95)',
-                padding: [4, 6],
-                borderRadius: 4,
-                formatter: ({ value }) => `最新 ${formatPrice(value)}`,
-              },
-              data: [{ yAxis: latest.close }],
-            }
-          : undefined,
-      },
-      {
-        name: '收盘趋势',
-        type: 'line',
-        data: closeLineData,
-        symbol: 'none',
-        smooth: 0.18,
-        lineStyle: {
-          color: 'rgba(250, 204, 21, 0.55)',
-          width: 1,
-        },
-        emphasis: {
-          disabled: true,
-        },
-        silent: true,
-      },
-    ],
-  };
-};
-
-const renderKlineChart = () => {
-  if (!klineState.candles.length) {
-    disposeKlineChart();
-    return;
-  }
-  const chart = ensureKlineChart();
-  if (!chart) {
-    return;
-  }
-  chart.setOption(getKlineChartOption(), { notMerge: true });
-  resizeKlineChart();
-};
-
 const updateViewportFlag = () => {
   if (typeof window === 'undefined') {
     return;
@@ -1916,32 +1910,11 @@ const updateViewportFlag = () => {
   isPhoneViewport.value = window.innerWidth <= 430;
 };
 
-const initKlineResizeObserver = () => {
-  if (typeof ResizeObserver === 'undefined' || !chartWrapperRef.value) {
-    return;
-  }
-  klineResizeObserver = new ResizeObserver(() => {
-    resizeKlineChart();
-  });
-  klineResizeObserver.observe(chartWrapperRef.value);
-};
-
-watch(
-  [() => klineState.candles, () => isPhoneViewport.value],
-  async () => {
-    await nextTick();
-    renderKlineChart();
-  },
-  { flush: 'post' },
-);
-
 onMounted(() => {
   updateViewportFlag();
   window.addEventListener('resize', updateViewportFlag);
-  initKlineResizeObserver();
   Promise.allSettled([
     handleFetchAiChatSessions({ silent: true, selectFirst: true }),
-    handleFetchPrice({ silent: true }),
     handleFetchKline({ silent: true }),
     handleGetThreshold({ silent: true }),
     handleFetchAlerts({ silent: true }),
@@ -1957,11 +1930,6 @@ onBeforeUnmount(() => {
   window.removeEventListener('resize', updateViewportFlag);
   aiChatAbortController?.abort();
   clearAllAiChatTypewriters();
-  if (klineResizeObserver) {
-    klineResizeObserver.disconnect();
-    klineResizeObserver = null;
-  }
-  disposeKlineChart();
 });
 </script>
 

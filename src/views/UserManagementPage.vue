@@ -99,18 +99,18 @@
             type="password"
             show-password
             autocomplete="new-password"
-            :placeholder="userState.mode === 'create' ? '请输入密码' : '留空表示不修改'"
+            :placeholder="userState.mode === 'create' ? '请输入 8~128 位密码' : '留空表示不修改（8~128 位）'"
             clearable
           />
         </el-form-item>
         <el-form-item label="角色" prop="role">
-          <el-select v-model="userState.form.role" style="width: 100%">
+          <el-select v-model="userState.form.role" :disabled="isEditingLastEnabledAdmin" style="width: 100%">
             <el-option label="管理员" value="ADMIN" />
             <el-option label="普通用户" value="USER" />
           </el-select>
         </el-form-item>
         <el-form-item label="启用" prop="enabled">
-          <el-switch v-model="userState.form.enabled" />
+          <el-switch v-model="userState.form.enabled" :disabled="isEditingSelf || isEditingLastEnabledAdmin" />
         </el-form-item>
       </el-form>
       <template #footer>
@@ -126,10 +126,11 @@
 </template>
 
 <script setup>
-import { onMounted, reactive, ref } from 'vue';
+import { computed, onMounted, reactive, ref } from 'vue';
 import { ElMessage, ElMessageBox } from 'element-plus';
 import { createUser, deleteUser, fetchCurrentUser, fetchUsers, getUser, updateUser } from '../api';
 import { isAuthErrorNotified } from '../api/client';
+import { notifyAuthExpired } from '../auth';
 import { formatDateTimeValue } from '../utils/dateTime';
 
 const userFormRef = ref();
@@ -145,6 +146,8 @@ const userState = reactive({
   total: 0,
   dialogVisible: false,
   mode: 'create',
+  originalRole: 'USER',
+  originalEnabled: true,
   form: {
     id: null,
     username: '',
@@ -157,14 +160,31 @@ const userState = reactive({
 const normalizeUsername = (value) => String(value || '').trim().toLowerCase();
 const normalizeRole = (value) => String(value || 'USER').trim().toUpperCase() || 'USER';
 
+const enabledAdminCount = computed(
+  () => userState.records.filter((row) => normalizeRole(row.role) === 'ADMIN' && Boolean(row.enabled)).length,
+);
+
+const isEditingSelf = computed(
+  () => userState.mode === 'edit'
+    && Boolean(userState.currentUsername)
+    && normalizeUsername(userState.form.username) === userState.currentUsername,
+);
+
+const isEditingLastEnabledAdmin = computed(
+  () => userState.mode === 'edit'
+    && normalizeRole(userState.originalRole) === 'ADMIN'
+    && Boolean(userState.originalEnabled)
+    && enabledAdminCount.value <= 1,
+);
+
 const validatePassword = (_rule, value, callback) => {
   const password = String(value || '').trim();
   if (userState.mode === 'create' && !password) {
     callback(new Error('请输入密码'));
     return;
   }
-  if (password && (password.length < 4 || password.length > 128)) {
-    callback(new Error('密码长度必须在 4~128 之间'));
+  if (password && (password.length < 8 || password.length > 128)) {
+    callback(new Error('密码长度必须在 8~128 之间'));
     return;
   }
   callback();
@@ -185,18 +205,18 @@ const userRules = {
 
 const formatRoleLabel = (role) => (normalizeRole(role) === 'ADMIN' ? '管理员' : '普通用户');
 
-const isProtectedAdmin = (row) =>
-  normalizeUsername(row.username) === 'admin' && normalizeRole(row.role) === 'ADMIN';
+const isLastEnabledAdmin = (row) =>
+  normalizeRole(row.role) === 'ADMIN' && Boolean(row.enabled) && enabledAdminCount.value <= 1;
 
 const isCurrentUser = (row) =>
   Boolean(userState.currentUsername) && normalizeUsername(row.username) === userState.currentUsername;
 
 const getDeleteDisabledReason = (row) => {
-  if (isProtectedAdmin(row)) {
-    return '系统管理员账号不可删除';
-  }
   if (isCurrentUser(row)) {
     return '不能删除当前登录账号';
+  }
+  if (isLastEnabledAdmin(row)) {
+    return '不能删除最后一个启用中的管理员';
   }
   return '';
 };
@@ -229,6 +249,8 @@ const resetUserForm = () => {
   userState.form.password = '';
   userState.form.role = 'USER';
   userState.form.enabled = true;
+  userState.originalRole = 'USER';
+  userState.originalEnabled = true;
   userFormRef.value?.clearValidate();
 };
 
@@ -303,6 +325,8 @@ const handleOpenEditDialog = async (id) => {
     userState.form.password = '';
     userState.form.role = normalizeRole(record.role);
     userState.form.enabled = Boolean(record.enabled);
+    userState.originalRole = userState.form.role;
+    userState.originalEnabled = userState.form.enabled;
     userState.dialogVisible = true;
     userFormRef.value?.clearValidate();
   } catch (error) {
@@ -337,20 +361,35 @@ const handleSubmitUser = async () => {
         enabled: Boolean(userState.form.enabled),
       });
       ElMessage.success('用户已创建');
-    } else {
-      const payload = {
-        role: normalizeRole(userState.form.role),
-        enabled: Boolean(userState.form.enabled),
-      };
-      const password = String(userState.form.password || '').trim();
-      if (password) {
-        payload.password = password;
-      }
-      await updateUser(userState.form.id, payload);
-      ElMessage.success('用户已更新');
+      userState.dialogVisible = false;
+      resetUserForm();
+      await handleFetchUsers({ silent: true });
+      return;
     }
+
+    const nextRole = normalizeRole(userState.form.role);
+    const nextEnabled = Boolean(userState.form.enabled);
+    const password = String(userState.form.password || '').trim();
+    const editingSelf = isEditingSelf.value;
+    const selfCredentialsChanged = editingSelf
+      && (Boolean(password) || nextRole !== normalizeRole(userState.originalRole));
+
+    const payload = {
+      role: nextRole,
+      enabled: nextEnabled,
+    };
+    if (password) {
+      payload.password = password;
+    }
+    await updateUser(userState.form.id, payload);
     userState.dialogVisible = false;
     resetUserForm();
+    if (selfCredentialsChanged) {
+      ElMessage.success('当前账号凭证已变更，请重新登录');
+      notifyAuthExpired('credentials updated');
+      return;
+    }
+    ElMessage.success('用户已更新');
     await handleFetchUsers({ silent: true });
   } catch (error) {
     showErrorMessage('保存失败', error);
